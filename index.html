@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Portable Equipment Inventory</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <div class="header-main">
+            <h1>Equipment Inventory</h1>
+            <nav class="main-nav">
+                <a href="#" class="nav-link active" data-page="dashboard" onclick="navegarA('dashboard'); return false;">
+                    <span class="nav-icon">📊</span>
+                    <span class="nav-text">Dashboard</span>
+                </a>
+                <a href="#" class="nav-link" data-page="inventory" onclick="navegarA('inventory'); return false;">
+                    <span class="nav-icon">📋</span>
+                    <span class="nav-text">Inventory</span>
+                </a>
+            </nav>
+        </div>
+        <div class="header-actions">
+            <button id="btnSeleccionarArchivo" class="btn-secundario" onclick="seleccionarArchivoJSON()" title="Select JSON File">
+                📁 <span id="jsonFileStatus">Not Connected</span>
+            </button>
+            <button id="btnAbrirModal" class="btn-primario" onclick="abrirModal()">➕ Add Equipment</button>
+            <button id="btnExportar" class="btn-secundario" onclick="exportarDatos()">📥 Export PDF</button>
+        </div>
+    </header>
+
+    <!-- Dashboard Page -->
+    <div id="page-dashboard" class="page active">
+        <section class="dashboard-section">
+            <h2>📊 Dashboard</h2>
+
+        <!-- Statistics Cards -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-icon">📦</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statTotal">0</div>
+                    <div class="stat-label">Total Equipment</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">✨</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statNew">0</div>
+                    <div class="stat-label">New</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">✅</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statGood">0</div>
+                    <div class="stat-label">Good</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">⚠️</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statFair">0</div>
+                    <div class="stat-label">Fair</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">🔴</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statPoor">0</div>
+                    <div class="stat-label">Poor</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-icon">❌</div>
+                <div class="stat-content">
+                    <div class="stat-value" id="statNotWorking">0</div>
+                    <div class="stat-label">Not Working</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Charts Row -->
+        <div class="charts-grid">
+            <div class="chart-card">
+                <h3>Condition Distribution</h3>
+                <canvas id="chartCondition"></canvas>
+            </div>
+            <div class="chart-card">
+                <h3>Top Brands</h3>
+                <canvas id="chartBrands"></canvas>
+            </div>
+        </div>
+
+        <!-- Recent Equipment -->
+        <div class="recent-section">
+            <h3>Recent Equipment</h3>
+            <div id="recentEquipment" class="recent-equipment-grid">
+                <div class="loading">Loading...</div>
+            </div>
+        </div>
+        </section>
+    </div>
+
+    <!-- Inventory Page -->
+    <div id="page-inventory" class="page">
+        <section class="inventory-section">
+            <h2>Inventory <span id="contador" class="contador"></span></h2>
+            
+            <!-- Search Bar -->
+            <div class="search-container">
+                <input type="text" id="buscador" placeholder="🔍 Search by brand, model, or type..." class="search-input">
+                <button id="btnLimpiarBusqueda" class="btn-secundario" onclick="limpiarBusqueda()" style="display: none;">Clear</button>
+            </div>
+            
+            <div class="table-container">
+                <table id="tabla">
+                    <thead>
+                        <tr>
+                            <th>Brand</th>
+                            <th>Model</th>
+                            <th>Type</th>
+                            <th>Power Source</th>
+                            <th>Condition</th>
+                            <th>Photo</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td colspan="7" style="text-align: center; padding: 20px;">
+                                <div class="loading">Loading...</div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+
+    <!-- Modal -->
+    <div id="modalFormulario" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div class="modal-header-left">
+                    <h2 id="modalTitulo">Register Equipment</h2>
+                    <div class="modal-header-actions">
+                        <button id="btnGuardar" class="btn-primario btn-small">💾 Save</button>
+                        <button id="btnGuardarYContinuar" class="btn-primario btn-small" style="background: var(--color-success);">💾 Save & Continue</button>
+                        <button id="btnCancelar" class="btn-secundario btn-small" onclick="cerrarModal()">❌ Cancel</button>
+                    </div>
+                </div>
+                <button class="modal-close" onclick="cerrarModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="formulario" class="formulario">
+            <div class="form-group">
+                <label for="marca">Brand: <span class="required">*</span></label>
+                <div class="brand-input-container">
+                    <input type="text" id="marca" list="marcas-lista" placeholder="Type or select a brand" autocomplete="off" required>
+                    <button type="button" id="btnAgregarMarca" class="btn-agregar-marca" onclick="mostrarDialogoAgregarMarca()" title="Add new brand">➕</button>
+                </div>
+                <datalist id="marcas-lista">
+                    <option value="DeWalt">DeWalt</option>
+                    <option value="Milwaukee">Milwaukee</option>
+                    <option value="Makita">Makita</option>
+                    <option value="Bosch">Bosch</option>
+                    <option value="Ryobi">Ryobi</option>
+                    <option value="Craftsman">Craftsman</option>
+                    <option value="Black+Decker">Black+Decker</option>
+                    <option value="Stanley">Stanley</option>
+                    <option value="Porter-Cable">Porter-Cable</option>
+                    <option value="Ridgid">Ridgid</option>
+                    <option value="Metabo">Metabo</option>
+                    <option value="Festool">Festool</option>
+                    <option value="Hilti">Hilti</option>
+                    <option value="Snap-on">Snap-on</option>
+                    <option value="Matco">Matco</option>
+                    <option value="Mac Tools">Mac Tools</option>
+                    <option value="Husky">Husky</option>
+                    <option value="Kobalt">Kobalt</option>
+                    <option value="Harbor Freight Tools">Harbor Freight Tools</option>
+                    <option value="Klein Tools">Klein Tools</option>
+                    <option value="Fluke">Fluke</option>
+                    <option value="Flir">Flir</option>
+                    <option value="Ingersoll Rand">Ingersoll Rand</option>
+                    <option value="AEG">AEG</option>
+                    <option value="Hitachi">Hitachi</option>
+                    <option value="Metabo HPT">Metabo HPT</option>
+                    <option value="Skil">Skil</option>
+                    <option value="Dremel">Dremel</option>
+                    <option value="Worx">Worx</option>
+                    <option value="Greenworks">Greenworks</option>
+                    <option value="Ego">Ego</option>
+                    <option value="Caterpillar">Caterpillar</option>
+                    <option value="John Deere">John Deere</option>
+                    <option value="Snap-on">Snap-on</option>
+                    <option value="Cornwell">Cornwell</option>
+                    <option value="Gearwrench">Gearwrench</option>
+                    <option value="Tekton">Tekton</option>
+                    <option value="Channellock">Channellock</option>
+                    <option value="Crescent">Crescent</option>
+                    <option value="Irwin">Irwin</option>
+                    <option value="Lenox">Lenox</option>
+                    <option value="Diablo">Diablo</option>
+                    <option value="Freud">Freud</option>
+                    <option value="Forstner">Forstner</option>
+                    <option value="Starrett">Starrett</option>
+                    <option value="Mitutoyo">Mitutoyo</option>
+                    <option value="Brown & Sharpe">Brown & Sharpe</option>
+                </datalist>
+                <small class="form-hint">Type to search, select from list, or click ➕ to add a new brand</small>
+            </div>
+
+            <div class="form-group">
+                <label for="modelo">Model: <span class="required">*</span></label>
+                <input type="text" id="modelo" placeholder="e.g., OptiPlex 7090" required>
+            </div>
+
+            <div class="form-group">
+                <label for="tipo">Equipment Type: <span class="required">*</span></label>
+                <input type="text" id="tipo" placeholder="e.g., Computer, Monitor, Printer" required>
+            </div>
+
+            <div class="form-group">
+                <label for="condicion">Condition:</label>
+                <select id="condicion">
+                    <option value="New">New</option>
+                    <option value="Good">Good</option>
+                    <option value="Fair">Fair</option>
+                    <option value="Poor">Poor</option>
+                    <option value="Not Working">Not Working</option>
+                </select>
+            </div>
+
+            <div class="form-group form-group-full">
+                <label for="fuenteEnergia">Power Source:</label>
+                <div class="power-source-selector">
+                    <label class="power-source-option">
+                        <input type="radio" name="fuenteEnergia" value="Battery" id="powerBattery">
+                        <span class="power-icon">🔋</span>
+                        <span class="power-label">Battery</span>
+                    </label>
+                    <label class="power-source-option">
+                        <input type="radio" name="fuenteEnergia" value="Electric" id="powerElectric">
+                        <span class="power-icon">⚡</span>
+                        <span class="power-label">Electric</span>
+                    </label>
+                    <label class="power-source-option">
+                        <input type="radio" name="fuenteEnergia" value="Gasoline" id="powerGasoline">
+                        <span class="power-icon">⛽</span>
+                        <span class="power-label">Gasoline</span>
+                    </label>
+                    <label class="power-source-option">
+                        <input type="radio" name="fuenteEnergia" value="Manual" id="powerManual">
+                        <span class="power-icon">🔧</span>
+                        <span class="power-label">Manual</span>
+                    </label>
+                </div>
+                <small class="form-hint">Select the power source for this equipment</small>
+            </div>
+
+            <div class="form-group form-group-full">
+                <label for="foto">Photo:</label>
+                <div class="photo-upload-container">
+                    <div class="photo-upload-area" id="photoUploadArea">
+                        <input type="file" id="foto" accept="image/*" capture="environment" style="display: none;">
+                        <div class="photo-upload-content">
+                            <div class="photo-upload-icon">📷</div>
+                            <div class="photo-upload-text">
+                                <strong>Click to upload</strong> or drag and drop
+                            </div>
+                            <div class="photo-upload-hint">JPG, PNG, GIF (max. 5MB)</div>
+                            <button type="button" id="btnTakePhoto" class="btn-take-photo" style="display: none;">
+                                📸 Take Photo
+                            </button>
+                        </div>
+                        <div class="photo-preview" id="photoPreview" style="display: none;">
+                            <img id="photoPreviewImg" src="" alt="Preview">
+                            <button type="button" class="photo-remove" id="btnRemovePhoto" onclick="removerFoto()">×</button>
+                        </div>
+                    </div>
+                </div>
+                <small class="form-hint" id="imagesDirStatus" style="display: block; margin-top: 5px; color: var(--color-text-light);">
+                    Images will be saved to: <span id="imagesDirPath">equipment_images/</span>
+                    <button type="button" id="btnSeleccionarDirectorio" onclick="seleccionarDirectorioImagenes()" style="margin-left: 10px; padding: 4px 8px; font-size: 0.85rem; background: var(--color-secondary); color: white; border: none; border-radius: 4px; cursor: pointer;">Select Folder</button>
+                </small>
+            </div>
+
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay para cerrar modal al hacer clic fuera -->
+    <div id="modalOverlay" class="modal-overlay" onclick="cerrarModal()"></div>
+
+    <!-- Modal de Detalles del Equipo -->
+    <div id="modalDetalles" class="modal">
+        <div class="modal-content modal-content-large">
+            <div class="modal-header">
+                <h2>Equipment Details</h2>
+                <div class="modal-header-actions">
+                    <button class="btn-icon btn-icon-primary" id="btnEditarDesdeDetalles" onclick="editarDesdeDetalles()" title="Edit Equipment">✏️</button>
+                    <button class="btn-icon btn-icon-secondary" onclick="cerrarModalDetalles()" title="Close">✕</button>
+                </div>
+            </div>
+            <div class="modal-body">
+                <div class="equipment-details-modern">
+                    <!-- Imagen principal -->
+                    <div class="equipment-details-hero">
+                        <div class="equipment-details-image-modern">
+                            <img id="detalleFoto" src="" alt="Equipment photo" class="equipment-detail-photo-modern">
+                            <div id="detalleSinFoto" class="equipment-detail-no-photo-modern" style="display: none;">
+                                <div class="no-photo-icon">📷</div>
+                                <p>No Photo Available</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Información principal -->
+                    <div class="equipment-details-main">
+                        <div class="equipment-title-section">
+                            <h3 id="detalleMarca" class="equipment-brand-name">-</h3>
+                            <p id="detalleModelo" class="equipment-model-name">-</p>
+                        </div>
+
+                        <!-- Grid de información -->
+                        <div class="equipment-info-grid">
+                            <div class="info-card">
+                                <div class="info-icon">📦</div>
+                                <div class="info-content">
+                                    <div class="info-label">Type</div>
+                                    <div class="info-value" id="detalleTipo">-</div>
+                                </div>
+                            </div>
+
+                            <div class="info-card">
+                                <div class="info-icon" id="detalleFuenteEnergiaIcon">⚡</div>
+                                <div class="info-content">
+                                    <div class="info-label">Power Source</div>
+                                    <div class="info-value" id="detalleFuenteEnergia">-</div>
+                                </div>
+                            </div>
+
+                            <div class="info-card">
+                                <div class="info-icon">✨</div>
+                                <div class="info-content">
+                                    <div class="info-label">Condition</div>
+                                    <div class="info-value" id="detalleCondicion">-</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay para cerrar modal de detalles -->
+    <div id="modalDetallesOverlay" class="modal-overlay" onclick="cerrarModalDetalles()"></div>
+
+    <!-- Modal para agregar nueva marca -->
+    <div id="modalNuevaMarca" class="modal">
+        <div class="modal-content" style="max-width: 500px;">
+            <div class="modal-header">
+                <h2>Add New Brand</h2>
+                <button class="modal-close" onclick="cerrarModalNuevaMarca()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="nuevaMarcaInput">Brand Name: <span class="required">*</span></label>
+                    <input type="text" id="nuevaMarcaInput" placeholder="Enter brand name" autocomplete="off">
+                    <small class="form-hint">This brand will be saved and available for future use</small>
+                </div>
+                <div class="form-actions">
+                    <button class="btn-primario" onclick="agregarNuevaMarca()">➕ Add Brand</button>
+                    <button class="btn-secundario" onclick="cerrarModalNuevaMarca()">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay para modal de nueva marca -->
+    <div id="modalNuevaMarcaOverlay" class="modal-overlay" onclick="cerrarModalNuevaMarca()"></div>
+</div>
+
+</body>
+</html>
