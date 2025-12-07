@@ -1,4 +1,4 @@
-// Sistema de Inventario Portable con Archivo JSON (100% portable, sin servidor)
+// Sistema de Inventario Portable con IndexedDB y Archivo JSON
 let jsonFileHandle = null; // Handle para el archivo JSON
 let editingId = null;
 const JSON_FILE_NAME = 'inventario.json'; // Nombre del archivo JSON
@@ -8,49 +8,453 @@ let allEquipos = []; // Almacenar todos los equipos para búsqueda y dashboard
 let chartCondition = null;
 let chartBrands = null;
 let currentPage = 'dashboard'; // Página actual
-let nextId = 1; // Contador para IDs
+let db = null; // Referencia a IndexedDB
+const DB_NAME = 'inventarioDB';
+const DB_VERSION = 1;
+const STORE_NAME = 'equipos';
+const VERSION_STORE_NAME = 'versiones';
 
-// Inicializar sistema de archivo JSON
-async function initJSONDB() {
-    try {
-        // Intentar cargar desde localStorage como fallback
-        const savedData = localStorage.getItem('inventario_backup');
-        if (savedData) {
-            try {
-                const parsed = JSON.parse(savedData);
-                allEquipos = parsed.equipos || [];
-                nextId = parsed.nextId || (allEquipos.length > 0 ? Math.max(...allEquipos.map(e => e.id || 0)) + 1 : 1);
-                console.log('Datos cargados desde localStorage (fallback)');
-                cargarInventario();
-                return;
-            } catch (e) {
-                console.error('Error parsing localStorage data:', e);
+// Generar ID único más elaborado (timestamp + random)
+function generarIdUnico() {
+    const timestamp = Date.now();
+    const random = Math.random().toString(36).substring(2, 15);
+    const random2 = Math.random().toString(36).substring(2, 15);
+    return `${timestamp}-${random}-${random2}`;
+}
+
+// Inicializar IndexedDB
+async function initIndexedDB() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        
+        request.onerror = () => {
+            console.error('Error abriendo IndexedDB:', request.error);
+            reject(request.error);
+        };
+        
+        request.onsuccess = () => {
+            db = request.result;
+            console.log('IndexedDB inicializado correctamente');
+            resolve(db);
+        };
+        
+        request.onupgradeneeded = (event) => {
+            const db = event.target.result;
+            
+            // Crear store para equipos
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+                const equiposStore = db.createObjectStore(STORE_NAME, { keyPath: 'id', unique: true });
+                equiposStore.createIndex('fechaCreacion', 'fechaCreacion', { unique: false });
+                equiposStore.createIndex('marca', 'marca', { unique: false });
             }
-        }
+            
+            // Crear store para versiones
+            if (!db.objectStoreNames.contains(VERSION_STORE_NAME)) {
+                const versionesStore = db.createObjectStore(VERSION_STORE_NAME, { keyPath: 'id', autoIncrement: true });
+                versionesStore.createIndex('fecha', 'fecha', { unique: false });
+            }
+        };
+    });
+}
+
+// Cargar todos los equipos desde IndexedDB
+async function cargarDesdeIndexedDB() {
+    if (!db) {
+        await initIndexedDB();
+    }
+    
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE_NAME], 'readonly');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.getAll();
         
-        // Si no hay archivo seleccionado, inicializar vacío
-        if (!jsonFileHandle) {
-            allEquipos = [];
-            nextId = 1;
-            console.log('Base de datos JSON inicializada (vacía)');
-            cargarInventario();
-            return;
-        }
+        request.onsuccess = () => {
+            const equipos = request.result || [];
+            console.log(`Cargados ${equipos.length} equipos desde IndexedDB`);
+            resolve(equipos);
+        };
         
-        // Cargar desde archivo JSON
-        await cargarDesdeArchivo();
-    } catch (error) {
-        console.error('Error al inicializar JSON DB:', error);
-        allEquipos = [];
-        nextId = 1;
-        cargarInventario();
+        request.onerror = () => {
+            console.error('Error cargando desde IndexedDB:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// Guardar equipo en IndexedDB
+async function guardarEnIndexedDB(equipo) {
+    if (!db) {
+        await initIndexedDB();
+    }
+    
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE_NAME], 'readwrite');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.put(equipo);
+        
+        request.onsuccess = () => {
+            console.log('Equipo guardado en IndexedDB:', equipo.id);
+            resolve();
+        };
+        
+        request.onerror = () => {
+            console.error('Error guardando en IndexedDB:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// Eliminar equipo de IndexedDB
+async function eliminarDeIndexedDB(id) {
+    if (!db) {
+        await initIndexedDB();
+    }
+    
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE_NAME], 'readwrite');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.delete(id);
+        
+        request.onsuccess = () => {
+            console.log('Equipo eliminado de IndexedDB:', id);
+            resolve();
+        };
+        
+        request.onerror = () => {
+            console.error('Error eliminando de IndexedDB:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// Verificar si un equipo existe en IndexedDB por ID
+async function existeEnIndexedDB(id) {
+    if (!db) {
+        await initIndexedDB();
+    }
+    
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([STORE_NAME], 'readonly');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.get(id);
+        
+        request.onsuccess = () => {
+            resolve(request.result !== undefined);
+        };
+        
+        request.onerror = () => {
+            reject(request.error);
+        };
+    });
+}
+
+// Sincronizar equipos del JSON con IndexedDB (evitar duplicados)
+async function sincronizarJSONConIndexedDB(equiposJSON) {
+    if (!equiposJSON || equiposJSON.length === 0) {
+        return;
+    }
+    
+    let agregados = 0;
+    let actualizados = 0;
+    let duplicados = 0;
+    
+    for (const equipo of equiposJSON) {
+        try {
+            // Verificar si el equipo ya existe en IndexedDB
+            const existe = await existeEnIndexedDB(equipo.id);
+            
+            if (!existe) {
+                // Si no existe, agregarlo
+                await guardarEnIndexedDB(equipo);
+                agregados++;
+            } else {
+                // Si existe, verificar si necesita actualizarse (comparar fechas)
+                const equipoExistente = await new Promise((resolve, reject) => {
+                    const transaction = db.transaction([STORE_NAME], 'readonly');
+                    const store = transaction.objectStore(STORE_NAME);
+                    const request = store.get(equipo.id);
+                    
+                    request.onsuccess = () => resolve(request.result);
+                    request.onerror = () => reject(request.error);
+                });
+                
+                if (equipoExistente) {
+                    const fechaJSON = new Date(equipo.fechaActualizacion || equipo.fechaCreacion);
+                    const fechaIndexedDB = new Date(equipoExistente.fechaActualizacion || equipoExistente.fechaCreacion);
+                    
+                    // Si el JSON es más reciente, actualizar
+                    if (fechaJSON > fechaIndexedDB) {
+                        await guardarEnIndexedDB(equipo);
+                        actualizados++;
+                    } else {
+                        duplicados++;
+                    }
+                }
+            }
+        } catch (error) {
+            console.error(`Error sincronizando equipo ${equipo.id}:`, error);
+        }
+    }
+    
+    console.log(`Sincronización completada: ${agregados} agregados, ${actualizados} actualizados, ${duplicados} duplicados`);
+    return { agregados, actualizados, duplicados };
+}
+
+// Guardar versión en IndexedDB para sincronización con GitHub
+async function guardarVersion(equipos) {
+    if (!db) {
+        await initIndexedDB();
+    }
+    
+    const version = {
+        fecha: new Date().toISOString(),
+        equipos: equipos,
+        totalEquipos: equipos.length,
+        version: `v${Date.now()}`
+    };
+    
+    return new Promise((resolve, reject) => {
+        const transaction = db.transaction([VERSION_STORE_NAME], 'readwrite');
+        const store = transaction.objectStore(VERSION_STORE_NAME);
+        const request = store.add(version);
+        
+        request.onsuccess = () => {
+            console.log('Versión guardada:', version.version);
+            resolve(version);
+        };
+        
+        request.onerror = () => {
+            console.error('Error guardando versión:', request.error);
+            reject(request.error);
+        };
+    });
+}
+
+// Actualizar estado de carga
+function actualizarEstadoCarga(mensaje, progreso = null, detalles = null) {
+    const statusText = document.getElementById('loadingStatus')?.querySelector('.status-text');
+    const progressFill = document.getElementById('progressFill');
+    const loadingDetails = document.getElementById('loadingDetails');
+    
+    if (statusText) {
+        statusText.textContent = mensaje;
+    }
+    
+    if (progressFill && progreso !== null) {
+        progressFill.style.width = `${progreso}%`;
+    }
+    
+    if (loadingDetails && detalles) {
+        loadingDetails.innerHTML = '';
+        detalles.forEach(detalle => {
+            const item = document.createElement('div');
+            item.className = `detail-item ${detalle.tipo || ''}`;
+            item.textContent = detalle.texto;
+            loadingDetails.appendChild(item);
+        });
     }
 }
 
-// Cargar datos desde el archivo JSON
+// Ocultar pantalla de carga
+function ocultarPantallaCarga() {
+    const loadingScreen = document.getElementById('loadingScreen');
+    const mainContainer = document.getElementById('mainContainer');
+    
+    if (loadingScreen) {
+        loadingScreen.classList.add('hidden');
+        setTimeout(() => {
+            loadingScreen.style.display = 'none';
+        }, 500);
+    }
+    
+    if (mainContainer) {
+        mainContainer.style.display = 'block';
+    }
+}
+
+// Inicializar sistema completo (IndexedDB + JSON)
+async function initJSONDB() {
+    try {
+        actualizarEstadoCarga('Initializing IndexedDB...', 10, [
+            { texto: 'Connecting to browser database', tipo: '' }
+        ]);
+        
+        // Inicializar IndexedDB
+        await initIndexedDB();
+        
+        actualizarEstadoCarga('Loading data from IndexedDB...', 30, [
+            { texto: 'IndexedDB initialized successfully', tipo: 'success' },
+            { texto: 'Loading locally stored equipment', tipo: '' }
+        ]);
+        
+        // Cargar equipos desde IndexedDB primero
+        allEquipos = await cargarDesdeIndexedDB();
+        
+        const detalles = [
+            { texto: `IndexedDB: ${allEquipos.length} equipment found`, tipo: 'success' }
+        ];
+        
+        // Si hay archivo JSON, cargarlo y sincronizar
+        if (jsonFileHandle) {
+            actualizarEstadoCarga('Verifying JSON file...', 50, [
+                ...detalles,
+                { texto: 'JSON file detected, verifying data...', tipo: '' }
+            ]);
+            
+            try {
+                const file = await jsonFileHandle.getFile();
+                const text = await file.text();
+                
+                if (text.trim() !== '') {
+                    const data = JSON.parse(text);
+                    const equiposJSON = data.equipos || [];
+                    
+                    detalles.push({ 
+                        texto: `JSON: ${equiposJSON.length} equipment found`, 
+                        tipo: 'success' 
+                    });
+                    
+                    actualizarEstadoCarga('Synchronizing data (JSON ↔ IndexedDB)...', 70, detalles);
+                    
+                    // Sincronizar JSON con IndexedDB
+                    if (equiposJSON.length > 0) {
+                        const resultado = await sincronizarJSONConIndexedDB(equiposJSON);
+                        
+                        detalles.push({ 
+                            texto: `Synchronization: ${resultado.agregados} added, ${resultado.actualizados} updated, ${resultado.duplicados} duplicates skipped`, 
+                            tipo: resultado.agregados > 0 || resultado.actualizados > 0 ? 'success' : '' 
+                        });
+                        
+                        // Recargar desde IndexedDB después de la sincronización
+                        allEquipos = await cargarDesdeIndexedDB();
+                    }
+                }
+            } catch (error) {
+                console.error('Error cargando archivo JSON:', error);
+                detalles.push({ 
+                    texto: `Error loading JSON: ${error.message}`, 
+                    tipo: 'error' 
+                });
+            }
+        } else {
+            detalles.push({ 
+                texto: 'No JSON file connected', 
+                tipo: 'warning' 
+            });
+            
+            // Mostrar aviso si no hay archivo JSON
+            actualizarEstadoCarga('Checking backup...', 60, detalles);
+            
+            // Si no hay equipos en IndexedDB, intentar cargar desde localStorage como fallback
+            if (allEquipos.length === 0) {
+                const savedData = localStorage.getItem('inventario_backup');
+                if (savedData) {
+                    try {
+                        const parsed = JSON.parse(savedData);
+                        const equiposBackup = parsed.equipos || [];
+                        if (equiposBackup.length > 0) {
+                            detalles.push({ 
+                                texto: `Backup found: ${equiposBackup.length} equipment in localStorage`, 
+                                tipo: 'warning' 
+                            });
+                            
+                            actualizarEstadoCarga('Migrating data from backup...', 80, detalles);
+                            
+                            // Migrar desde localStorage a IndexedDB
+                            for (const equipo of equiposBackup) {
+                                // Asegurar que tenga ID único
+                                if (!equipo.id || typeof equipo.id !== 'string') {
+                                    equipo.id = generarIdUnico();
+                                }
+                                await guardarEnIndexedDB(equipo);
+                            }
+                            allEquipos = await cargarDesdeIndexedDB();
+                            
+                            detalles.push({ 
+                                texto: 'Data migrated successfully to IndexedDB', 
+                                tipo: 'success' 
+                            });
+                            
+                            console.log('Datos migrados desde localStorage a IndexedDB');
+                        }
+                    } catch (e) {
+                        console.error('Error parsing localStorage data:', e);
+                        detalles.push({ 
+                            texto: 'Error processing backup', 
+                            tipo: 'error' 
+                        });
+                    }
+                }
+            }
+        }
+        
+        actualizarEstadoCarga('Finalizing initialization...', 90, [
+            ...detalles,
+            { texto: `Total: ${allEquipos.length} equipment ready`, tipo: 'success' }
+        ]);
+        
+        console.log(`Sistema inicializado: ${allEquipos.length} equipos cargados`);
+        
+        // Cargar inventario
+        await cargarInventario();
+        
+        // Completar carga
+        actualizarEstadoCarga('System ready!', 100, [
+            ...detalles,
+            { texto: 'Initialization completed successfully', tipo: 'success' }
+        ]);
+        
+        // Esperar un momento antes de ocultar
+        await new Promise(resolve => setTimeout(resolve, 800));
+        
+        // Ocultar pantalla de carga
+        ocultarPantallaCarga();
+        
+        // Mostrar aviso si no hay archivo JSON conectado
+        if (!jsonFileHandle && allEquipos.length > 0) {
+            setTimeout(() => {
+                Swal.fire({
+                    icon: 'info',
+                    title: 'JSON File Not Connected',
+                    html: `
+                        <p>No JSON file was detected.</p>
+                        <p><strong>Recommendation:</strong> Connect a JSON file to maintain a backup of your data.</p>
+                        <p>You can do this by clicking the <strong>"📁 Select JSON File"</strong> button at the top.</p>
+                    `,
+                    confirmButtonColor: '#2563eb',
+                    confirmButtonText: 'Got it'
+                });
+            }, 1000);
+        }
+        
+    } catch (error) {
+        console.error('Error al inicializar sistema:', error);
+        
+        actualizarEstadoCarga('Initialization error', 100, [
+            { texto: `Error: ${error.message}`, tipo: 'error' }
+        ]);
+        
+        allEquipos = [];
+        await cargarInventario();
+        
+        // Esperar antes de ocultar para que el usuario vea el error
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        
+        ocultarPantallaCarga();
+        
+        Swal.fire({
+            icon: 'error',
+            title: 'Initialization Error',
+            text: error.message,
+            confirmButtonColor: '#2563eb'
+        });
+    }
+}
+
+// Cargar datos desde el archivo JSON (para sincronización)
 async function cargarDesdeArchivo() {
     if (!jsonFileHandle) {
-        return;
+        return [];
     }
     
     try {
@@ -58,24 +462,32 @@ async function cargarDesdeArchivo() {
         const text = await file.text();
         
         if (text.trim() === '') {
-            allEquipos = [];
-            nextId = 1;
+            return [];
         } else {
             const data = JSON.parse(text);
-            allEquipos = data.equipos || [];
-            nextId = data.nextId || (allEquipos.length > 0 ? Math.max(...allEquipos.map(e => e.id || 0)) + 1 : 1);
+            const equipos = data.equipos || [];
+            
+            // Asegurar que todos los equipos tengan IDs únicos
+            for (const equipo of equipos) {
+                if (!equipo.id || typeof equipo.id !== 'string') {
+                    equipo.id = generarIdUnico();
+                }
+            }
+            
+            console.log(`Datos cargados desde archivo JSON: ${equipos.length} equipos`);
+            return equipos;
         }
-        
-        console.log(`Datos cargados desde archivo: ${allEquipos.length} equipos`);
-        cargarInventario();
     } catch (error) {
         console.error('Error cargando archivo JSON:', error);
         throw error;
     }
 }
 
-// Guardar datos al archivo JSON
+// Guardar datos al archivo JSON (respaldo)
 async function guardarAArchivo() {
+    // Recargar equipos desde IndexedDB antes de guardar
+    allEquipos = await cargarDesdeIndexedDB();
+    
     // Si no hay archivo seleccionado, intentar crear uno automáticamente
     if (!jsonFileHandle) {
         // Verificar si File System Access API está disponible
@@ -106,8 +518,8 @@ async function guardarAArchivo() {
         if (!jsonFileHandle) {
             const backup = {
                 equipos: allEquipos,
-                nextId: nextId,
-                fechaBackup: new Date().toISOString()
+                fechaBackup: new Date().toISOString(),
+                version: `v${Date.now()}`
             };
             localStorage.setItem('inventario_backup', JSON.stringify(backup));
             console.log('Datos guardados en localStorage (fallback)');
@@ -116,10 +528,13 @@ async function guardarAArchivo() {
     }
     
     try {
+        // Crear versión para sincronización con GitHub
+        const version = await guardarVersion(allEquipos);
+        
         const data = {
             equipos: allEquipos,
-            nextId: nextId,
-            fechaActualizacion: new Date().toISOString()
+            fechaActualizacion: new Date().toISOString(),
+            version: version.version
         };
         
         const jsonString = JSON.stringify(data, null, 2);
@@ -127,7 +542,7 @@ async function guardarAArchivo() {
         await writable.write(jsonString);
         await writable.close();
         
-        console.log('Datos guardados en archivo JSON');
+        console.log('Datos guardados en archivo JSON (respaldo)');
         
         // También guardar backup en localStorage
         localStorage.setItem('inventario_backup', JSON.stringify(data));
@@ -137,8 +552,8 @@ async function guardarAArchivo() {
         try {
             const backup = {
                 equipos: allEquipos,
-                nextId: nextId,
-                fechaBackup: new Date().toISOString()
+                fechaBackup: new Date().toISOString(),
+                version: `v${Date.now()}`
             };
             localStorage.setItem('inventario_backup', JSON.stringify(backup));
             console.log('Datos guardados en localStorage (fallback)');
@@ -190,9 +605,72 @@ async function seleccionarArchivoJSON() {
         }
         
         jsonFileHandle = fileHandle;
-        await cargarDesdeArchivo();
+        
+        // Mostrar diálogo de sincronización
+        const { value: aceptar } = await Swal.fire({
+            icon: 'info',
+            title: 'Synchronizing Data',
+            html: `
+                <p>The system will verify and synchronize data between:</p>
+                <ul style="text-align: left; margin: 15px 0;">
+                    <li>📄 Selected JSON file</li>
+                    <li>💾 Browser IndexedDB</li>
+                </ul>
+                <p><strong>Duplicates will be avoided</strong> by comparing unique IDs of each equipment.</p>
+            `,
+            showCancelButton: true,
+            confirmButtonText: 'Continue with synchronization',
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#2563eb'
+        });
+        
+        if (!aceptar) {
+            return;
+        }
+        
+        // Mostrar progreso de sincronización
+        Swal.fire({
+            title: 'Synchronizing...',
+            html: 'Verifying data between JSON and IndexedDB',
+            allowOutsideClick: false,
+            didOpen: () => {
+                Swal.showLoading();
+            }
+        });
+        
+        // Cargar equipos del JSON y sincronizar con IndexedDB
+        const equiposJSON = await cargarDesdeArchivo();
+        let resultado = { agregados: 0, actualizados: 0, duplicados: 0 };
+        
+        if (equiposJSON.length > 0) {
+            resultado = await sincronizarJSONConIndexedDB(equiposJSON);
+            // Recargar desde IndexedDB
+            allEquipos = await cargarDesdeIndexedDB();
+            await cargarInventario();
+        }
+        
         actualizarEstadoArchivo();
-        mostrarMensaje('JSON file selected successfully', 'success');
+        
+        // Mostrar resultado de sincronización
+        Swal.fire({
+            icon: 'success',
+            title: 'Synchronization Completed',
+            html: `
+                <p><strong>JSON file connected successfully</strong></p>
+                <div style="text-align: left; margin: 15px 0;">
+                    <p>📄 Equipment in JSON: <strong>${equiposJSON.length}</strong></p>
+                    <p>💾 Equipment in IndexedDB: <strong>${allEquipos.length}</strong></p>
+                    <hr style="margin: 10px 0;">
+                    <p>✅ Added: <strong>${resultado.agregados}</strong></p>
+                    <p>🔄 Updated: <strong>${resultado.actualizados}</strong></p>
+                    <p>⏭️ Duplicates skipped: <strong>${resultado.duplicados}</strong></p>
+                </div>
+            `,
+            confirmButtonColor: '#2563eb',
+            confirmButtonText: 'Perfect'
+        });
+        
+        mostrarMensaje('JSON file selected and synchronized successfully', 'success');
     } catch (error) {
         if (error.name !== 'AbortError') {
             console.error('Error selecting JSON file:', error);
@@ -369,7 +847,7 @@ function cerrarModal() {
 }
 
 // Navegación entre páginas
-function navegarA(page) {
+async function navegarA(page) {
     // Ocultar todas las páginas
     document.querySelectorAll('.page').forEach(p => {
         p.classList.remove('active');
@@ -392,7 +870,7 @@ function navegarA(page) {
     
     // Si navegamos al inventario, asegurarnos de que esté cargado
     if (page === 'inventory') {
-        cargarInventario();
+        await cargarInventario();
     }
 }
 
@@ -441,7 +919,11 @@ async function guardarEquipo(continuar = false) {
 
         // Si estamos editando y no hay nueva imagen, obtener la imagen existente
         if (editingId && !tieneNuevaImagen) {
-            const equipoExistente = allEquipos.find(e => e.id === editingId);
+            // Asegurar que tenemos los datos más recientes
+            if (db) {
+                allEquipos = await cargarDesdeIndexedDB();
+            }
+            const equipoExistente = allEquipos.find(e => String(e.id) === String(editingId));
             if (equipoExistente) {
                 fotoBase64 = equipoExistente.foto || null;
                 fotoRuta = equipoExistente.fotoRuta || null;
@@ -449,9 +931,13 @@ async function guardarEquipo(continuar = false) {
         }
 
         if (editingId) {
+            // Asegurar que tenemos los datos más recientes
+            if (db) {
+                allEquipos = await cargarDesdeIndexedDB();
+            }
             // Update existing equipment
-            const index = allEquipos.findIndex(e => e.id === editingId);
-            if (index === -1) {
+            const equipoExistente = allEquipos.find(e => String(e.id) === String(editingId));
+            if (!equipoExistente) {
                 throw new Error('Equipment not found');
             }
             
@@ -464,7 +950,7 @@ async function guardarEquipo(continuar = false) {
                 fuenteEnergia: fuenteEnergia || null,
                 foto: fotoBase64,
                 fotoRuta: fotoRuta || null,
-                fechaCreacion: allEquipos[index].fechaCreacion || new Date().toISOString(),
+                fechaCreacion: equipoExistente.fechaCreacion || new Date().toISOString(),
                 fechaActualizacion: new Date().toISOString()
             };
             
@@ -481,9 +967,21 @@ async function guardarEquipo(continuar = false) {
                 }
             }
             
-            allEquipos[index] = equipo;
+            // Guardar en IndexedDB
+            await guardarEnIndexedDB(equipo);
+            
+            // Actualizar array local
+            const index = allEquipos.findIndex(e => String(e.id) === String(editingId));
+            if (index !== -1) {
+                allEquipos[index] = equipo;
+            } else {
+                allEquipos.push(equipo);
+            }
+            
+            // Guardar respaldo en JSON
             await guardarAArchivo();
-            cargarInventario();
+            
+            await cargarInventario();
             mostrarMensaje('Equipment updated successfully', 'success');
             if (!continuar) {
                 cerrarModal();
@@ -491,8 +989,8 @@ async function guardarEquipo(continuar = false) {
                 limpiarFormulario();
             }
         } else {
-            // Insert new equipment
-            const newId = nextId++;
+            // Insert new equipment con ID único
+            const newId = generarIdUnico();
             const equipo = {
                 id: newId,
                 marca: marca,
@@ -519,9 +1017,16 @@ async function guardarEquipo(continuar = false) {
                 }
             }
             
+            // Guardar en IndexedDB
+            await guardarEnIndexedDB(equipo);
+            
+            // Actualizar array local
             allEquipos.push(equipo);
+            
+            // Guardar respaldo en JSON
             await guardarAArchivo();
-            cargarInventario();
+            
+            await cargarInventario();
             mostrarMensaje('Equipment saved successfully', 'success');
             if (!continuar) {
                 cerrarModal();
@@ -541,15 +1046,24 @@ async function guardarEquipo(continuar = false) {
 }
 
 // Cargar inventario
-function cargarInventario() {
+async function cargarInventario() {
     try {
+        // Recargar desde IndexedDB para asegurar datos actualizados
+        if (db) {
+            allEquipos = await cargarDesdeIndexedDB();
+        }
+        
         const tbody = document.querySelector('#tabla tbody');
         if (tbody) {
             tbody.innerHTML = '';
         }
 
-        // Sort by ID descending (most recent first)
-        const equipos = [...allEquipos].sort((a, b) => (b.id || 0) - (a.id || 0));
+        // Sort by fechaCreacion descending (most recent first)
+        const equipos = [...allEquipos].sort((a, b) => {
+            const fechaA = new Date(a.fechaCreacion || 0);
+            const fechaB = new Date(b.fechaCreacion || 0);
+            return fechaB - fechaA;
+        });
         
         // Update counter
         const contador = document.getElementById('contador');
@@ -583,6 +1097,9 @@ function cargarInventario() {
                     ? `<span class="power-source-badge" title="${escapeHtml(equipo.fuenteEnergia)}">${fuenteEnergiaIcon}</span>`
                     : '<span class="sin-foto">-</span>';
 
+                // Escapar el ID para uso seguro en HTML/JavaScript
+                const equipoIdEscapado = escapeHtml(equipo.id);
+                
                 row.innerHTML = `
                     <td>${escapeHtml(equipo.marca)}</td>
                     <td>${escapeHtml(equipo.modelo)}</td>
@@ -591,8 +1108,8 @@ function cargarInventario() {
                     <td><span class="badge badge-${equipo.condicion.toLowerCase().replace(/\s+/g, '-')}">${escapeHtml(equipo.condicion)}</span></td>
                     <td>${fotoHTML}</td>
                     <td class="acciones">
-                        <button class="btn-editar" onclick="editarEquipo(${equipo.id})" title="Edit">✏️</button>
-                        <button class="btn-eliminar" onclick="eliminarEquipo(${equipo.id})" title="Delete">🗑️</button>
+                        <button class="btn-editar" onclick="editarEquipo('${equipoIdEscapado}')" title="Edit">✏️</button>
+                        <button class="btn-eliminar" onclick="eliminarEquipo('${equipoIdEscapado}')" title="Delete">🗑️</button>
                     </td>
                 `;
                 tbody.appendChild(row);
@@ -622,13 +1139,13 @@ function filtrarEquipos(equipos, busqueda) {
 }
 
 // Limpiar búsqueda
-function limpiarBusqueda() {
+async function limpiarBusqueda() {
     const buscador = document.getElementById('buscador');
     const btnLimpiar = document.getElementById('btnLimpiarBusqueda');
     if (buscador) {
         buscador.value = '';
         if (btnLimpiar) btnLimpiar.style.display = 'none';
-        cargarInventario();
+        await cargarInventario();
     }
 }
 
@@ -998,17 +1515,24 @@ function editarDesdeDetalles() {
     
     if (equipoId) {
         cerrarModalDetalles();
-        editarEquipo(parseInt(equipoId));
+        editarEquipo(equipoId); // Los IDs ahora son strings, no números
         abrirModal();
     }
 }
 
 // Editar equipo
-function editarEquipo(id) {
+async function editarEquipo(id) {
     try {
-        const equipo = allEquipos.find(e => e.id === id);
+        // Asegurar que tenemos los datos más recientes desde IndexedDB
+        if (db) {
+            allEquipos = await cargarDesdeIndexedDB();
+        }
+        
+        // Buscar el equipo por ID (ahora son strings)
+        const equipo = allEquipos.find(e => String(e.id) === String(id));
         
         if (!equipo) {
+            console.error('Equipment not found. ID:', id, 'Available IDs:', allEquipos.map(e => e.id));
             Swal.fire({
                 icon: 'error',
                 title: 'Equipment Not Found',
@@ -1085,14 +1609,27 @@ async function eliminarEquipo(id) {
     }
 
     try {
-        const index = allEquipos.findIndex(e => e.id === id);
-        if (index === -1) {
-            throw new Error('Equipment not found');
+        // Asegurar que tenemos los datos más recientes
+        if (db) {
+            allEquipos = await cargarDesdeIndexedDB();
         }
         
-        allEquipos.splice(index, 1);
+        // Convertir ID a string para comparación
+        const idString = String(id);
+        
+        // Eliminar de IndexedDB
+        await eliminarDeIndexedDB(idString);
+        
+        // Eliminar del array local
+        const index = allEquipos.findIndex(e => String(e.id) === idString);
+        if (index !== -1) {
+            allEquipos.splice(index, 1);
+        }
+        
+        // Guardar respaldo en JSON
         await guardarAArchivo();
-        cargarInventario();
+        
+        await cargarInventario();
         mostrarMensaje('Equipment deleted successfully', 'success');
     } catch (error) {
         console.error('Error deleting equipment:', error);
@@ -1726,17 +2263,35 @@ function importarDatos(event) {
         try {
             const datos = JSON.parse(e.target.result);
             
-            if (!Array.isArray(datos)) {
-                throw new Error('Invalid file format');
+            // Aceptar tanto arrays como objetos con propiedad equipos
+            let equiposArray = Array.isArray(datos) ? datos : (datos.equipos || []);
+            
+            if (!Array.isArray(equiposArray) || equiposArray.length === 0) {
+                throw new Error('Invalid file format or empty data');
             }
 
             let importados = 0;
             let errores = 0;
+            let duplicados = 0;
 
-            for (const equipo of datos) {
+            for (const equipo of equiposArray) {
                 try {
+                    // Generar ID único si no existe o no es válido
+                    let equipoId = equipo.id;
+                    if (!equipoId || typeof equipoId !== 'string') {
+                        equipoId = generarIdUnico();
+                    }
+                    
+                    // Verificar si ya existe en IndexedDB
+                    const existe = await existeEnIndexedDB(equipoId);
+                    
+                    if (existe) {
+                        duplicados++;
+                        continue; // Saltar duplicados
+                    }
+                    
                     const equipoData = {
-                        id: nextId++,
+                        id: equipoId,
                         marca: equipo.marca || '',
                         modelo: equipo.modelo || '',
                         tipo: equipo.tipo || '',
@@ -1748,6 +2303,10 @@ function importarDatos(event) {
                         fechaActualizacion: new Date().toISOString()
                     };
 
+                    // Guardar en IndexedDB
+                    await guardarEnIndexedDB(equipoData);
+                    
+                    // Agregar al array local
                     allEquipos.push(equipoData);
                     importados++;
                 } catch (error) {
@@ -1757,11 +2316,19 @@ function importarDatos(event) {
             }
 
             if (importados > 0) {
+                // Guardar respaldo en JSON
                 await guardarAArchivo();
-                cargarInventario();
+                await cargarInventario();
             }
 
-            if (errores > 0) {
+            let mensaje = '';
+            if (duplicados > 0) {
+                mensaje = `${importados} items imported, ${duplicados} duplicates skipped`;
+                if (errores > 0) {
+                    mensaje += `, ${errores} errors`;
+                }
+                mostrarMensaje(mensaje, 'warning');
+            } else if (errores > 0) {
                 mostrarMensaje(`${importados} items imported, ${errores} errors`, 'warning');
             } else {
                 mostrarMensaje(`${importados} items imported successfully`, 'success');
@@ -1888,14 +2455,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     const buscador = document.getElementById('buscador');
     const btnLimpiarBusqueda = document.getElementById('btnLimpiarBusqueda');
     if (buscador) {
-        buscador.addEventListener('input', (e) => {
+        buscador.addEventListener('input', async (e) => {
             const termino = e.target.value.trim();
             if (termino) {
                 if (btnLimpiarBusqueda) btnLimpiarBusqueda.style.display = 'inline-block';
-                cargarInventario(); // Esto aplicará el filtro
+                await cargarInventario(); // Esto aplicará el filtro
             } else {
                 if (btnLimpiarBusqueda) btnLimpiarBusqueda.style.display = 'none';
-                cargarInventario();
+                await cargarInventario();
             }
         });
     }

@@ -13,7 +13,26 @@
 </head>
 <body>
 
-<div class="container">
+<!-- Pantalla de carga inicial -->
+<div id="loadingScreen" class="loading-screen">
+    <div class="loading-content">
+        <div class="loading-spinner">
+            <div class="spinner"></div>
+        </div>
+        <h2>Initializing Inventory System</h2>
+        <div class="loading-status" id="loadingStatus">
+            <p class="status-text">Starting...</p>
+            <div class="progress-bar">
+                <div class="progress-fill" id="progressFill"></div>
+            </div>
+        </div>
+        <div class="loading-details" id="loadingDetails">
+            <!-- Los detalles se mostrarán aquí -->
+        </div>
+    </div>
+</div>
+
+<div class="container" id="mainContainer" style="display: none;">
     <header>
         <div class="header-main">
             <h1>Equipment Inventory</h1>
